@@ -1,0 +1,87 @@
+# LoRA fine-tune on one shared-pool GPU. Lowest priority: Kueue suspends it
+# when inference needs the GPU and requeues it; it resumes from its last
+# checkpoint in S3.
+#
+#   export RUN=support-bot-v3 BASE_MODEL=qwen2.5-14b-instruct DATASET=support-bot/2026-12 \
+#          TRAIN_IMAGE=<registry>/llm-train:<tag> \
+#          MODELS_BUCKET=$(terraform -chdir=terraform output -raw models_bucket) \
+#          ARTIFACTS_BUCKET=$(terraform -chdir=terraform output -raw artifacts_bucket)
+#   envsubst < training/jobs/lora.yaml | kubectl apply -f -
+#
+# Reads   s3://<artifacts>/datasets/<DATASET>/{train,eval}.jsonl
+# Writes  s3://<models>/adapters/<BASE_MODEL>/<RUN>/   (picked up by vllm-base within a minute)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: lora-${RUN}
+  namespace: training
+  labels:
+    kueue.x-k8s.io/queue-name: lora
+    kueue.x-k8s.io/priority-class: lora
+spec:
+  backoffLimit: 6
+  # Spot reclaims and node drains do not count against backoffLimit.
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      serviceAccountName: trainer
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 120
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: karpenter.sh/capacity-type
+                    operator: In
+                    values: ["spot"]
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: train
+          image: ${TRAIN_IMAGE}
+          env:
+            - name: BASE_S3
+              value: s3://${MODELS_BUCKET}/base/${BASE_MODEL}/
+            - name: DATASET_S3
+              value: s3://${ARTIFACTS_BUCKET}/datasets/${DATASET}/
+            - name: CHECKPOINT_S3
+              value: s3://${ARTIFACTS_BUCKET}/checkpoints/lora-${RUN}/
+            - name: OUTPUT_S3
+              value: s3://${MODELS_BUCKET}/adapters/${BASE_MODEL}/${RUN}/
+          args:
+            - python
+            - train.py
+            - --mode=lora
+            - --base-model-name=base # must equal SERVED_NAME in inference/vllm-base.yaml
+            - --eval-file=/work/data/eval.jsonl
+            - --epochs=3
+            - --lora-r=16
+            - --lora-alpha=32
+          resources:
+            requests:
+              cpu: "6"
+              memory: 48Gi
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi

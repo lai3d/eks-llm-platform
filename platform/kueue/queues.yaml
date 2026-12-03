@@ -1,0 +1,139 @@
+# Quotas are in GPUs and must match the limits in nodepools/nodepools.yaml
+# (and burst_node_count * 8 for the burst flavor).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inference
+  labels:
+    llm-platform/kueue-managed: "true"
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: training
+  labels:
+    llm-platform/kueue-managed: "true"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: gpu-shared
+spec:
+  nodeLabels:
+    llm-platform/pool: gpu-shared
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: train-single
+spec:
+  nodeLabels:
+    llm-platform/pool: train-single
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    - key: llm-platform/pool
+      operator: Equal
+      value: train-single
+      effect: NoSchedule
+---
+# Inference: never preempted.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: inference
+value: 1000
+description: Online inference. Preempts LoRA fine-tuning when the shared pool is full.
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: full-finetune
+value: 500
+description: Full fine-tuning on reserved capacity.
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: lora
+value: 100
+description: LoRA fine-tuning on idle shared GPUs. Preemptible; must checkpoint.
+---
+# One queue for the whole shared pool. Inference and LoRA compete inside it,
+# and the higher WorkloadPriorityClass wins when the quota is exhausted.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: gpu-shared
+spec:
+  namespaceSelector:
+    matchLabels:
+      llm-platform/kueue-managed: "true"
+  queueingStrategy: BestEffortFIFO
+  preemption:
+    withinClusterQueue: LowerPriority
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu"]
+      flavors:
+        - name: gpu-shared
+          resources:
+            - name: nvidia.com/gpu
+              nominalQuota: 16
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: train-single
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: training
+  queueingStrategy: StrictFIFO
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu"]
+      flavors:
+        - name: train-single
+          resources:
+            - name: nvidia.com/gpu
+              nominalQuota: 8
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: inference
+  namespace: inference
+spec:
+  clusterQueue: gpu-shared
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: lora
+  namespace: training
+spec:
+  clusterQueue: gpu-shared
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: full-finetune
+  namespace: training
+spec:
+  clusterQueue: train-single
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vllm
+  namespace: inference
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trainer
+  namespace: training

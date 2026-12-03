@@ -1,0 +1,12 @@
+# Kueue chart defaults already enable the batch/job, jobset and deployment
+# integrations this platform uses. Only namespaces carrying this label are
+# managed, so system workloads are never held back by a queue.
+managerConfig:
+  mode: structured
+  structuredOverrides:
+    managedJobsNamespaceSelector:
+      matchLabels:
+        llm-platform/kueue-managed: "true"
+    # Evict and requeue a workload whose pods do not all become Ready in time.
+    waitForPodsReady:
+      timeout: 20m # GPU nodes are slow to boot and model images are large

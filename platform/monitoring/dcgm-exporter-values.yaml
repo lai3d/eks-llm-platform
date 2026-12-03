@@ -1,0 +1,8 @@
+# Per-GPU utilisation, memory, temperature and Xid errors.
+nodeSelector:
+  llm-platform/gpu: "true"
+tolerations:
+  - operator: Exists
+serviceMonitor:
+  enabled: true
+  interval: 30s

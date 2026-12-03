@@ -1,0 +1,146 @@
+# GPU limits here must stay in sync with the quotas in platform/kueue/queues.yaml.
+# Kueue decides who gets a GPU; Karpenter limits are only the hard ceiling.
+
+# CPU pool for gateways, monitoring and anything else without a GPU request.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: general
+spec:
+  template:
+    metadata:
+      labels:
+        llm-platform/pool: general
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: general
+      requirements:
+        - key: karpenter.k8s.aws/instance-category
+          operator: In
+          values: ["c", "m", "r"]
+        - key: karpenter.k8s.aws/instance-generation
+          operator: Gt
+          values: ["5"]
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+      expireAfter: 720h
+  limits:
+    cpu: "200"
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 5m
+---
+# Shared pool, on-demand half: inference lives here. LoRA jobs may also land
+# on idle capacity and get preempted by Kueue when inference needs it back.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu-shared-on-demand
+spec:
+  weight: 10
+  template:
+    metadata:
+      labels:
+        llm-platform/pool: gpu-shared
+        llm-platform/gpu: "true"
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: gpu
+      requirements:
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: ["g6e"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand"]
+      taints:
+        - key: nvidia.com/gpu
+          value: "true"
+          effect: NoSchedule
+      expireAfter: 720h
+  limits:
+    nvidia.com/gpu: "8"
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 10m
+---
+# Shared pool, Spot half: LoRA fine-tuning (checkpointed, restartable).
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu-shared-spot
+spec:
+  weight: 5
+  template:
+    metadata:
+      labels:
+        llm-platform/pool: gpu-shared
+        llm-platform/gpu: "true"
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: gpu
+      requirements:
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: ["g6e"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["spot"]
+      taints:
+        - key: nvidia.com/gpu
+          value: "true"
+          effect: NoSchedule
+      expireAfter: Never
+  limits:
+    nvidia.com/gpu: "8"
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m
+---
+# Single-node full fine-tuning: one 8-GPU box, scaled to zero when idle.
+# Prefers a tagged Capacity Block / ODCR, falls back to on-demand if EC2 has it.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu-train-single
+spec:
+  template:
+    metadata:
+      labels:
+        llm-platform/pool: train-single
+        llm-platform/gpu: "true"
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: gpu-reserved
+      requirements:
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: ["p5.48xlarge", "p5en.48xlarge"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["reserved", "on-demand"]
+      taints:
+        - key: nvidia.com/gpu
+          value: "true"
+          effect: NoSchedule
+        - key: llm-platform/pool
+          value: train-single
+          effect: NoSchedule
+      expireAfter: Never
+  limits:
+    nvidia.com/gpu: "8"
+  disruption:
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 5m

@@ -1,0 +1,33 @@
+# Static volume for the FSx for Lustre file system Terraform creates when the
+# burst pool is enabled. Applied by `make burst-up` (envsubst fills FSX_*).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: burst-fsx
+spec:
+  capacity:
+    storage: ${FSX_GIB}Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions:
+    - flock
+  csi:
+    driver: fsx.csi.aws.com
+    volumeHandle: ${FSX_ID}
+    volumeAttributes:
+      dnsname: ${FSX_DNS}
+      mountname: ${FSX_MOUNT}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: burst-fsx
+  namespace: training
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: ""
+  volumeName: burst-fsx
+  resources:
+    requests:
+      storage: ${FSX_GIB}Gi

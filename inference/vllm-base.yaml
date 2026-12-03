@@ -1,0 +1,209 @@
+# One base model, many LoRA adapters, one copy of the weights in GPU memory.
+#
+# S3 layout (models bucket):
+#   base/<BASE_MODEL>/...          base model weights (HF format)
+#   adapters/<BASE_MODEL>/<name>/  one directory per adapter
+#
+# Adapters are synced to local disk every minute and loaded on first request:
+# calling the API with model=<name> makes vLLM look for /models/adapters/<name>.
+# The adapter's adapter_config.json must have base_model_name_or_path equal to
+# the served model name ("base" here); training/image/train.py writes it that way.
+#
+# Rendered with envsubst by `make deploy-base` (MODELS_BUCKET).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-base
+  namespace: inference
+data:
+  MODELS_BUCKET: ${MODELS_BUCKET}
+  BASE_MODEL: qwen2.5-14b-instruct # directory name under base/ and adapters/
+  SERVED_NAME: base
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-base
+  namespace: inference
+  labels:
+    app: vllm-base
+    kueue.x-k8s.io/queue-name: inference
+    kueue.x-k8s.io/priority-class: inference
+spec:
+  replicas: 1 # KEDA owns this once the ScaledObject below is applied
+  selector:
+    matchLabels:
+      app: vllm-base
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: vllm-base
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      serviceAccountName: vllm
+      terminationGracePeriodSeconds: 120
+      # Kueue adds the pool selector and GPU toleration from the ResourceFlavor.
+      # Serving stays on on-demand nodes; remove this to let replicas use Spot.
+      nodeSelector:
+        karpenter.sh/capacity-type: on-demand
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-model
+          image: public.ecr.aws/aws-cli/aws-cli:latest # pin a version in production
+          envFrom:
+            - configMapRef:
+                name: vllm-base
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              aws configure set default.s3.max_concurrent_requests 64
+              aws s3 sync "s3://${MODELS_BUCKET}/base/${BASE_MODEL}/" /models/base/ --only-show-errors
+              mkdir -p /models/adapters
+              aws s3 sync "s3://${MODELS_BUCKET}/adapters/${BASE_MODEL}/" /models/adapters/ --only-show-errors
+          volumeMounts:
+            - name: models
+              mountPath: /models
+        # Native sidecar: keeps local adapters in step with S3 for the pod's lifetime.
+        - name: adapter-sync
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          restartPolicy: Always
+          envFrom:
+            - configMapRef:
+                name: vllm-base
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              while true; do
+                aws s3 sync "s3://${MODELS_BUCKET}/adapters/${BASE_MODEL}/" /models/adapters/ --only-show-errors
+                sleep 60
+              done
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.34.0
+          envFrom:
+            - configMapRef:
+                name: vllm-base
+          env:
+            - name: VLLM_ALLOW_RUNTIME_LORA_UPDATING
+              value: "True"
+            - name: VLLM_PLUGINS
+              value: lora_filesystem_resolver
+            - name: VLLM_LORA_RESOLVER_CACHE_DIR
+              value: /models/adapters
+          args:
+            - --model=/models/base
+            - --served-model-name=$(SERVED_NAME)
+            - --port=8000
+            - --enable-lora
+            - --max-loras=8        # adapters active in one batch
+            - --max-cpu-loras=32   # adapters kept in host memory
+            - --max-lora-rank=64
+            - --gpu-memory-utilization=0.92
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 90 # up to 15 min to load weights
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "6"
+              memory: 48Gi
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: models
+              mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: models
+          emptyDir: {} # backed by the node's NVMe instance store (RAID0)
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-base
+  namespace: inference
+  labels:
+    app: vllm-base
+spec:
+  selector:
+    app: vllm-base
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: vllm-base
+  namespace: inference
+spec:
+  selector:
+    matchLabels:
+      app: vllm-base
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+# Scale on queued requests, not GPU utilisation: an LLM server shows high GPU
+# use at low load, so utilisation says little about pressure.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: vllm-base
+  namespace: inference
+spec:
+  scaleTargetRef:
+    name: vllm-base
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  cooldownPeriod: 600
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 600 # a new replica costs minutes; do not flap
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+        query: sum(vllm:num_requests_waiting{namespace="inference",service="vllm-base"})
+        threshold: "4" # average queued requests per replica

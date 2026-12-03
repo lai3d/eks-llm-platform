@@ -1,0 +1,83 @@
+# Full fine-tune on the single-node pool: one 8-GPU P5, all GPUs, DDP via
+# torchrun. Karpenter starts the node when Kueue admits the job and removes it
+# five minutes after the job ends.
+#
+# Variables as in lora.yaml. Submit only after eval shows LoRA is not enough,
+# and with a Capacity Block or ODCR tagged for the pool (docs/capacity.md).
+#
+# Writes  s3://<models>/full/<RUN>/   (serve it with inference/vllm-standalone.yaml)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: full-${RUN}
+  namespace: training
+  labels:
+    kueue.x-k8s.io/queue-name: full-finetune
+    kueue.x-k8s.io/priority-class: full-finetune
+spec:
+  backoffLimit: 3
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  ttlSecondsAfterFinished: 604800
+  template:
+    metadata:
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      serviceAccountName: trainer
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 300
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+        - key: llm-platform/pool
+          operator: Equal
+          value: train-single
+          effect: NoSchedule
+      containers:
+        - name: train
+          image: ${TRAIN_IMAGE}
+          env:
+            - name: BASE_S3
+              value: s3://${MODELS_BUCKET}/base/${BASE_MODEL}/
+            - name: DATASET_S3
+              value: s3://${ARTIFACTS_BUCKET}/datasets/${DATASET}/
+            - name: CHECKPOINT_S3
+              value: s3://${ARTIFACTS_BUCKET}/checkpoints/full-${RUN}/
+            - name: OUTPUT_S3
+              value: s3://${MODELS_BUCKET}/full/${RUN}/
+            - name: CHECKPOINT_SYNC_SECONDS
+              value: "900" # checkpoints are tens of GB; sync less often
+          args:
+            - torchrun
+            - --nproc_per_node=8
+            - train.py
+            - --mode=full
+            - --eval-file=/work/data/eval.jsonl
+            - --epochs=2
+            - --batch-size=2
+            - --grad-accum=8
+            - --save-steps=500
+          resources:
+            requests:
+              cpu: "96"
+              memory: 512Gi
+              nvidia.com/gpu: 8
+            limits:
+              nvidia.com/gpu: 8
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi

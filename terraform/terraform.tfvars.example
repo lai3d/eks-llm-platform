@@ -1,0 +1,11 @@
+region       = "us-west-2"
+cluster_name = "llm-platform"
+
+# Lock the API endpoint down to your own egress ranges.
+# endpoint_public_access_cidrs = ["203.0.113.0/24"]
+
+# Burst training pool: enable only for the duration of a Capacity Block.
+# burst_enabled                 = true
+# burst_node_count              = 4
+# burst_capacity_reservation_id = "cr-xxxxxxxxxxxxxxxxx"
+# burst_availability_zone       = "us-west-2b"

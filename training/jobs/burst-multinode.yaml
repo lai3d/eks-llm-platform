@@ -1,0 +1,112 @@
+# Multi-node full training on the burst pool (`make burst-up` first).
+# One pod per node, 8 GPUs each, DDP across nodes over EFA. Kueue admits the
+# JobSet only when every node's quota is free, so no GPU sits waiting for the rest.
+#
+#   export RUN=... NODES=4 BASE_MODEL=... DATASET=... TRAIN_IMAGE=<DLC-based image> \
+#          EFA_PER_NODE=32 MODELS_BUCKET=... ARTIFACTS_BUCKET=...
+#   envsubst < training/jobs/burst-multinode.yaml | kubectl apply -f -
+#
+# Datasets and checkpoints go through FSx for Lustre, which mirrors the
+# artifacts bucket: /fsx/artifacts/<key> is s3://<artifacts>/<key>.
+# Plan the last checkpoint well before the Capacity Block ends; EC2 reclaims
+# the instances ahead of the end time.
+#
+# Writes  s3://<models>/full/<RUN>/
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: burst-${RUN}
+  namespace: training
+  labels:
+    kueue.x-k8s.io/queue-name: burst
+    kueue.x-k8s.io/priority-class: full-finetune
+spec:
+  network:
+    enableDNSHostnames: true
+    subdomain: burst-${RUN}
+    publishNotReadyAddresses: true
+  failurePolicy:
+    maxRestarts: 3 # restart the whole set; training resumes from the last checkpoint
+  replicatedJobs:
+    - name: workers
+      replicas: 1
+      template:
+        spec:
+          completionMode: Indexed
+          parallelism: ${NODES}
+          completions: ${NODES}
+          backoffLimit: 0
+          template:
+            spec:
+              serviceAccountName: trainer
+              restartPolicy: Never
+              terminationGracePeriodSeconds: 300
+              tolerations:
+                - key: nvidia.com/gpu
+                  operator: Exists
+                  effect: NoSchedule
+                - key: llm-platform/pool
+                  operator: Equal
+                  value: train-burst
+                  effect: NoSchedule
+              containers:
+                - name: train
+                  image: ${TRAIN_IMAGE}
+                  env:
+                    - name: BASE_S3
+                      value: s3://${MODELS_BUCKET}/base/${BASE_MODEL}/
+                    - name: CHECKPOINT_DIR
+                      value: /fsx/artifacts/checkpoints/burst-${RUN}
+                    - name: OUTPUT_DIR
+                      value: /fsx/artifacts/output/burst-${RUN}
+                    - name: OUTPUT_S3
+                      value: s3://${MODELS_BUCKET}/full/${RUN}/
+                    # Route NCCL traffic over EFA (needs the OFI plugin from the DLC base image).
+                    - name: FI_PROVIDER
+                      value: efa
+                    - name: FI_EFA_USE_DEVICE_RDMA
+                      value: "1"
+                  args:
+                    - torchrun
+                    - --nnodes=${NODES}
+                    - --nproc-per-node=8
+                    - --rdzv-backend=c10d
+                    - --rdzv-endpoint=burst-${RUN}-workers-0-0.burst-${RUN}:29400
+                    - --rdzv-id=${RUN}
+                    - train.py
+                    - --mode=full
+                    - --train-file=/fsx/artifacts/datasets/${DATASET}/train.jsonl
+                    - --eval-file=/fsx/artifacts/datasets/${DATASET}/eval.jsonl
+                    - --epochs=1
+                    - --batch-size=2
+                    - --grad-accum=4
+                    - --save-steps=500
+                  ports:
+                    - name: rdzv
+                      containerPort: 29400
+                  resources:
+                    requests:
+                      cpu: "96"
+                      memory: 512Gi
+                      nvidia.com/gpu: 8
+                      vpc.amazonaws.com/efa: ${EFA_PER_NODE}
+                    limits:
+                      nvidia.com/gpu: 8
+                      vpc.amazonaws.com/efa: ${EFA_PER_NODE}
+                  volumeMounts:
+                    - name: work
+                      mountPath: /work
+                    - name: fsx
+                      mountPath: /fsx
+                    - name: shm
+                      mountPath: /dev/shm
+              volumes:
+                - name: work
+                  emptyDir: {}
+                - name: fsx
+                  persistentVolumeClaim:
+                    claimName: burst-fsx
+                - name: shm
+                  emptyDir:
+                    medium: Memory
+                    sizeLimit: 64Gi

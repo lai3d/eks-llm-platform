@@ -1,0 +1,19 @@
+prometheus:
+  prometheusSpec:
+    # Pick up ServiceMonitors/PodMonitors from every namespace (vLLM, DCGM, Kueue).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 15d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 100Gi
+grafana:
+  defaultDashboardsTimezone: browser
+  # Set an admin password through an existing Secret before exposing Grafana:
+  # admin:
+  #   existingSecret: grafana-admin

@@ -1,0 +1,76 @@
+# Score an adapter (or the bare base model) on a held-out set. Run the same
+# eval set against every candidate so the numbers are comparable; an adapter
+# goes into the gateway's model_list only if it beats the current one.
+#
+# Variables as in lora.yaml, plus:
+#   EVAL_SET  prefix under datasets/ holding eval.jsonl
+#   ADAPTER   adapter to score; set ADAPTER= (empty) to score the bare base model
+#   RUN       name for this eval run, e.g. the adapter name or "baseline"
+#
+# Writes  s3://<artifacts>/eval/<RUN>/<EVAL_SET>/metrics.json
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eval-${RUN}
+  namespace: training
+  labels:
+    kueue.x-k8s.io/queue-name: lora
+    kueue.x-k8s.io/priority-class: lora
+spec:
+  backoffLimit: 3
+  podFailurePolicy:
+    rules:
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  ttlSecondsAfterFinished: 604800
+  template:
+    spec:
+      serviceAccountName: trainer
+      restartPolicy: Never
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-adapter
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              mkdir -p /work/adapter
+              if [ -n "${ADAPTER}" ]; then
+                aws s3 sync "s3://${MODELS_BUCKET}/adapters/${BASE_MODEL}/${ADAPTER}/" /work/adapter/ --only-show-errors
+              fi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      containers:
+        - name: eval
+          image: ${TRAIN_IMAGE}
+          env:
+            - name: BASE_S3
+              value: s3://${MODELS_BUCKET}/base/${BASE_MODEL}/
+            - name: DATASET_S3
+              value: s3://${ARTIFACTS_BUCKET}/datasets/${EVAL_SET}/
+            - name: OUTPUT_S3
+              value: s3://${ARTIFACTS_BUCKET}/eval/${RUN}/${EVAL_SET}/
+          args:
+            - python
+            - train.py
+            - --eval-only
+            - --adapter-dir=/work/adapter
+            - --eval-file=/work/data/eval.jsonl
+          resources:
+            requests:
+              cpu: "6"
+              memory: 48Gi
+              nvidia.com/gpu: 1
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: work
+          emptyDir: {}

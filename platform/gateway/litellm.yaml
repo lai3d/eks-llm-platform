@@ -1,0 +1,96 @@
+# OpenAI-compatible gateway in front of every vLLM deployment: one endpoint,
+# API keys, rate limits and per-key token accounting.
+#
+# Create the master key first (do not commit it):
+#   kubectl -n inference create secret generic litellm --from-literal=master-key="sk-$(openssl rand -hex 24)"
+#
+# The model_list below is the registry of what is live. Adding an adapter to
+# S3 makes it loadable; adding it here makes it callable.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: inference
+data:
+  config.yaml: |
+    model_list:
+      # Base model served by inference/vllm-base.yaml
+      - model_name: base
+        litellm_params:
+          model: hosted_vllm/base
+          api_base: http://vllm-base.inference.svc:8000/v1
+      # A LoRA adapter on the same deployment: same api_base, model = adapter name
+      # - model_name: support-bot-v3
+      #   litellm_params:
+      #     model: hosted_vllm/support-bot-v3
+      #     api_base: http://vllm-base.inference.svc:8000/v1
+      # A full fine-tune served by its own deployment (inference/vllm-standalone.yaml)
+      # - model_name: legal-full-v1
+      #   litellm_params:
+      #     model: hosted_vllm/legal-full-v1
+      #     api_base: http://vllm-legal-full-v1.inference.svc:8000/v1
+    general_settings:
+      master_key: os.environ/LITELLM_MASTER_KEY
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: inference
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: litellm
+  template:
+    metadata:
+      labels:
+        app: litellm
+    spec:
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm:main-stable # pin a release tag or digest in production
+          args: ["--config", "/etc/litellm/config.yaml", "--port", "4000"]
+          env:
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: litellm
+                  key: master-key
+          ports:
+            - name: http
+              containerPort: 4000
+          readinessProbe:
+            httpGet:
+              path: /health/readiness
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health/liveliness
+              port: http
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/litellm
+      volumes:
+        - name: config
+          configMap:
+            name: litellm-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: inference
+spec:
+  selector:
+    app: litellm
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

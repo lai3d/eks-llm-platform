@@ -1,0 +1,46 @@
+# Apply only while the burst pool exists (`make burst-up`).
+# Gang admission: the job is admitted only when quota for every node is free,
+# and waitForPodsReady (platform/kueue/values.yaml) evicts it if pods do not
+# all start. Nodes share one placement group, so no topology config is needed.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: train-burst
+spec:
+  nodeLabels:
+    llm-platform/pool: train-burst
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    - key: llm-platform/pool
+      operator: Equal
+      value: train-burst
+      effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: train-burst
+spec:
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: training
+  queueingStrategy: StrictFIFO
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu", "vpc.amazonaws.com/efa"]
+      flavors:
+        - name: train-burst
+          resources:
+            - name: nvidia.com/gpu
+              nominalQuota: ${BURST_GPUS}
+            - name: vpc.amazonaws.com/efa
+              nominalQuota: ${BURST_EFAS}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: burst
+  namespace: training
+spec:
+  clusterQueue: train-burst

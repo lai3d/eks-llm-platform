@@ -1,0 +1,12 @@
+# The AL2023 NVIDIA AMI ships the driver and container toolkit; this adds the
+# device plugin that advertises nvidia.com/gpu. Runs on every GPU pool.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: llm-platform/gpu
+              operator: In
+              values: ["true"]
+tolerations:
+  - operator: Exists

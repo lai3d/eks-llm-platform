@@ -1,0 +1,129 @@
+# A full fine-tune served on its own GPUs. Each of these costs a whole copy of
+# the weights in GPU memory, so prefer an adapter on vllm-base unless eval
+# results show LoRA is not enough (docs/model-lifecycle.md).
+#
+#   NAME=legal-full-v1 GPUS=1 MODELS_BUCKET=$(terraform -chdir=terraform output -raw models_bucket) \
+#     envsubst '$NAME $GPUS $MODELS_BUCKET' < inference/vllm-standalone.yaml | kubectl apply -f -
+#
+# Weights are read from s3://<models bucket>/full/<NAME>/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-${NAME}
+  namespace: inference
+  labels:
+    app: vllm-${NAME}
+    kueue.x-k8s.io/queue-name: inference
+    kueue.x-k8s.io/priority-class: inference
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vllm-${NAME}
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: vllm-${NAME}
+      annotations:
+        karpenter.sh/do-not-disrupt: "true"
+    spec:
+      serviceAccountName: vllm
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        karpenter.sh/capacity-type: on-demand
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: fetch-model
+          image: public.ecr.aws/aws-cli/aws-cli:latest
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              aws configure set default.s3.max_concurrent_requests 64
+              aws s3 sync "s3://${MODELS_BUCKET}/full/${NAME}/" /models/ --only-show-errors
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.34.0
+          args:
+            - --model=/models
+            - --served-model-name=${NAME}
+            - --port=8000
+            - --tensor-parallel-size=${GPUS}
+            - --gpu-memory-utilization=0.92
+          ports:
+            - name: http
+              containerPort: 8000
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 90
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "6"
+              memory: 48Gi
+              nvidia.com/gpu: ${GPUS}
+            limits:
+              nvidia.com/gpu: ${GPUS}
+          volumeMounts:
+            - name: models
+              mountPath: /models
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: models
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-${NAME}
+  namespace: inference
+  labels:
+    app: vllm-${NAME}
+spec:
+  selector:
+    app: vllm-${NAME}
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: vllm-${NAME}
+  namespace: inference
+spec:
+  selector:
+    matchLabels:
+      app: vllm-${NAME}
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
