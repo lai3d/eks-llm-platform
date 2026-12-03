@@ -1,5 +1,7 @@
 # eks-llm-platform
 
+English | [简体中文](README.zh-CN.md)
+
 A reference platform for serving and fine-tuning LLMs on Amazon EKS, sized for a
 team with ten or more GPUs that mostly runs inference and LoRA fine-tuning, does
 some full fine-tuning, and occasionally needs a large multi-node training run.
