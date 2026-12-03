@@ -1,5 +1,7 @@
 # Model lifecycle
 
+English | [简体中文](model-lifecycle.zh-CN.md)
+
 ```
 dataset in S3 ─▶ LoRA job ─▶ adapter in S3 ─▶ eval job ─▶ gateway model list ─▶ traffic
                     │                             │

@@ -1,5 +1,7 @@
 # Capacity
 
+English | [简体中文](capacity.zh-CN.md)
+
 GPU capacity, not Kubernetes, is what usually blocks an LLM platform. Sort this
 out before `make infra`.
 

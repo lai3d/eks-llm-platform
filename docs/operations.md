@@ -1,5 +1,7 @@
 # Operations
 
+English | [简体中文](operations.zh-CN.md)
+
 ## Burst training pool
 
 The multi-node pool is meant to exist only for the length of a Capacity Block.

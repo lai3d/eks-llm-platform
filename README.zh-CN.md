@@ -32,7 +32,7 @@ docs/        容量规划、模型生命周期、运维
 ## 前置条件
 
 - Terraform ≥ 1.9、AWS CLI v2、kubectl、Helm ≥ 3.14、`envsubst`、Docker
-- 一个 AWS 账号，并且已有所需 GPU 实例族的服务配额（见 [docs/capacity.md](docs/capacity.md)。请最先申请，这一步耗时最长）
+- 一个 AWS 账号，并且已有所需 GPU 实例族的服务配额（见 [docs/capacity.zh-CN.md](docs/capacity.zh-CN.md)。请最先申请，这一步耗时最长）
 - 一个存放训练镜像的容器镜像仓库
 
 ## 快速开始
@@ -72,7 +72,7 @@ curl http://litellm.inference.svc/v1/chat/completions \
   -d '{"model": "support-bot-v1", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-从数据集到上线的完整流程见 [docs/model-lifecycle.md](docs/model-lifecycle.md)。
+从数据集到上线的完整流程见 [docs/model-lifecycle.zh-CN.md](docs/model-lifecycle.zh-CN.md)。
 
 ## 通常需要修改的配置
 
@@ -93,8 +93,6 @@ make validate   # terraform fmt 和 validate、YAML 解析；不需要 AWS 凭�
 
 ## 文档
 
-以下文档目前只有英文版：
-
-- [docs/capacity.md](docs/capacity.md)：配额、Capacity Block、模型与 GPU 的对应关系
-- [docs/model-lifecycle.md](docs/model-lifecycle.md)：数据集 → 微调 → 评测 → 上线
-- [docs/operations.md](docs/operations.md)：突发训练池、升级、故障排查、已知缺口
+- [docs/capacity.zh-CN.md](docs/capacity.zh-CN.md)：配额、Capacity Block、模型与 GPU 的对应关系
+- [docs/model-lifecycle.zh-CN.md](docs/model-lifecycle.zh-CN.md)：数据集 → 微调 → 评测 → 上线
+- [docs/operations.zh-CN.md](docs/operations.zh-CN.md)：突发训练池、升级、故障排查、已知缺口
